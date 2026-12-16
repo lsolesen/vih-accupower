@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0b0f17" />
+  <title>AccuPower Lab — Biomekanisk Kraftplatforms-PWA</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="icon-192.svg" />
+  <link rel="stylesheet" href="css/tokens.css" />
+  <link rel="stylesheet" href="css/layout.css" />
+  <link rel="stylesheet" href="css/components.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Topbjælke -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-badge">AP</span>
+        <div>
+          <div class="brand-title">AccuPower Lab</div>
+          <div class="brand-sub">3D Kraftplatform (Fx • Fy • Fz) • RFD • Impulser • Kvalitetstjek</div>
+        </div>
+      </div>
+
+      <div class="source-controls">
+        <input type="file" id="replayFileInput" accept=".json,application/json" style="display:none;" />
+        <button id="connectBtn" class="btn btn-primary" type="button">
+          <span class="btn-dot" aria-hidden="true"></span>
+          <span id="connectBtnLabel">Forbind kraftplatform</span>
+        </button>
+        <button id="installPwaBtn" class="btn btn-secondary btn-sm" type="button" style="display:none;">Installér</button>
+        <span id="connStatus" class="status-pill status-sim">Ikke forbundet</span>
+
+        <!-- Tandhjul til Indstillinger & Kalibrering -->
+        <button id="openSettingsBtn" class="btn-icon" type="button" title="Indstillinger & Kalibrering" aria-label="Åbn indstillinger">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Hovedindhold -->
+    <main class="main-grid">
+      <!-- Venstre kolonne -->
+      <aside class="sidebar">
+        <section class="card">
+          <div class="card-header">
+            <h2>1. Vælg test</h2>
+          </div>
+          <div id="testSelector" class="test-list" role="tablist" aria-label="Vælg testtype">
+            <button class="test-btn active" data-test="imtp" type="button">
+              <span class="test-name">IMTP</span>
+              <span class="test-tag">RFD, Impuls &amp; Peak</span>
+            </button>
+            <button class="test-btn" data-test="drop_jump" type="button">
+              <span class="test-name">Drop Jump</span>
+              <span class="test-tag">GCT, RSI &amp; højde</span>
+            </button>
+            <button class="test-btn" data-test="cmj_arms" type="button">
+              <span class="test-name">CMJ m/ armsving</span>
+              <span class="test-tag">Impuls-momentum</span>
+            </button>
+            <button class="test-btn" data-test="cmj_no_arms" type="button">
+              <span class="test-name">CMJ u/ armsving</span>
+              <span class="test-tag">Hænder på hofte</span>
+            </button>
+            <button class="test-btn" data-test="squat_jump" type="button">
+              <span class="test-name">Squat Jump</span>
+              <span class="test-tag">Koncentrisk start</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Trappestige-klargøring med genvejstaster A / B / K -->
+        <section class="card">
+          <div class="card-header">
+            <h2>2. Trappestige (A → B → K)</h2>
+            <span class="muted-small">Tast: A, B, K</span>
+          </div>
+
+          <div class="form-grid">
+            <label class="field">
+              <span>Atlet / ID</span>
+              <input type="text" id="athleteName" value="Test-Atlet 01" />
+            </label>
+            <label class="field">
+              <span>Kropsvægt (kg)</span>
+              <input type="number" id="bodyWeightKg" value="80.0" step="0.1" min="20" max="250" />
+            </label>
+          </div>
+
+          <div class="step-ladder">
+            <button id="zeroBtn" class="btn step-btn step-next" type="button">
+              <span class="kbd-badge">A</span>
+              <span class="step-copy">
+                <strong id="zeroBtnTitle">Nulstil tom plade (Tare)</strong>
+                <small id="zeroBtnSub">Ingen på pladen</small>
+              </span>
+              <span id="zeroCheck" class="step-check" aria-hidden="true"></span>
+            </button>
+
+            <button id="weighBtn" class="btn step-btn step-locked" type="button" disabled>
+              <span class="kbd-badge">B</span>
+              <span class="step-copy">
+                <strong id="weighBtnTitle">Vej atlet stille (2 sek)</strong>
+                <small id="weighBtnSub">Kræver trin A først</small>
+              </span>
+              <span id="weighCheck" class="step-check" aria-hidden="true"></span>
+            </button>
+
+            <button id="armTestBtn" class="btn step-btn btn-arm-idle step-locked" type="button" disabled>
+              <span class="kbd-badge">K</span>
+              <span class="step-copy">
+                <strong id="armBtnLabel">Klar til test</strong>
+                <small id="armBtnSub">Kræver trin A og B</small>
+              </span>
+              <span class="arm-dot" aria-hidden="true"></span>
+            </button>
+          </div>
+
+          <div class="ladder-footer">
+            <label class="checkbox-row">
+              <input type="checkbox" id="strictLadderToggle" checked />
+              <span>Lås rækkefølge (A → B → K)</span>
+            </label>
+          </div>
+        </section>
+
+        <!-- Hurtig simulator-knapper -->
+        <section id="simPanel" class="card" style="display:none;">
+          <div class="card-header">
+            <h2>Simulator</h2>
+            <span class="muted-small">Test uden plade</span>
+          </div>
+          <div class="sim-grid">
+            <button class="btn btn-sm btn-ghost" data-sim="step_on" type="button">Stå på plade</button>
+            <button class="btn btn-sm btn-ghost" data-sim="step_off" type="button">Træd af plade</button>
+            <button class="btn btn-sm btn-ghost" data-sim="imtp" type="button">Simulér skarp IMTP</button>
+            <button class="btn btn-sm btn-ghost" data-sim="imtp_dip" type="button">Simulér IMTP m/ dip</button>
+            <button class="btn btn-sm btn-ghost" data-sim="drop_jump" type="button">Simulér Drop Jump</button>
+            <button class="btn btn-sm btn-ghost" data-sim="cmj_arms" type="button">Simulér CMJ arm</button>
+            <button class="btn btn-sm btn-ghost" data-sim="squat_jump" type="button">Simulér Squat Jump</button>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Højre kolonne -->
+      <section class="workspace">
+        <!-- Fast-højde kompakt statuslinje -->
+        <div id="statusStrip" class="status-strip strip-idle">
+          <div class="strip-top">
+            <div class="strip-left">
+              <span id="stripBadge" class="strip-badge">TRIN A</span>
+              <span id="stripMessage" class="strip-msg">Start med tom plade og tryk A (Nulstil) → derefter B (Vej) → K (Klar til test).</span>
+            </div>
+            <div class="strip-right">
+              <span id="stripCounter" class="strip-counter"></span>
+            </div>
+          </div>
+          <div class="strip-progress-track">
+            <div id="stripProgressFill" class="strip-progress-fill" style="width:0%;"></div>
+          </div>
+        </div>
+
+        <div class="card chart-card">
+          <div class="chart-toolbar">
+            <div>
+              <div class="title-row">
+                <h1 id="activeTestTitle">IMTP — Isometric Mid-Thigh Pull</h1>
+                <div class="view-tabs" role="tablist">
+                  <button id="tabLiveBtn" class="view-tab active" type="button">Live strøm</button>
+                  <button id="tabAnalysisBtn" class="view-tab" type="button" disabled>Analyse af løft</button>
+                </div>
+              </div>
+              <p id="activeTestDesc" class="muted">Rullende buffer: 1,0 s før træk + 4,0 s træk. Viser Fz, Fx, Fy samt RFD- og peak-markører.</p>
+            </div>
+            <div class="live-readouts">
+              <div class="readout readout-fz">
+                <span class="readout-label">Fz (Lodret)</span>
+                <span id="liveFz" class="readout-val">0 N</span>
+                <span id="liveKg" class="readout-sub">0.0 kg</span>
+              </div>
+              <div class="readout readout-fx">
+                <span class="readout-label">Fx (Side)</span>
+                <span id="liveFx" class="readout-val">0 N</span>
+                <span id="liveFxSub" class="readout-sub">V/H</span>
+              </div>
+              <div class="readout readout-fy">
+                <span class="readout-label">Fy (Frem/Tilb)</span>
+                <span id="liveFy" class="readout-val">0 N</span>
+                <span id="liveFySub" class="readout-sub">Ant/Post</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="canvas-wrap">
+            <canvas id="forceCanvas" width="960" height="330"></canvas>
+          </div>
+
+          <div id="serialDiagBar" class="diag-bar" style="display:none;">
+            <span>Seriel: <strong id="diagChunks">0 chunks</strong> • <strong id="diagSamples">0 frames</strong> • <strong id="diagHz">— Hz</strong></span>
+            <span id="diagLastRaw" class="diag-mono">Venter på 28-byte AMTI-frames...</span>
+          </div>
+
+          <div class="chart-footer">
+            <div class="axis-toggles">
+              <label class="axis-chip chip-fz"><input type="checkbox" id="showFz" checked /> Fz (Lodret)</label>
+              <label class="axis-chip chip-fx"><input type="checkbox" id="showFx" checked /> Fx (Side)</label>
+              <label class="axis-chip chip-fy"><input type="checkbox" id="showFy" checked /> Fy (Frem/Tilb)</label>
+              <span class="legend-bw"><i class="dot dot-bw"></i> Kropsvægt</span>
+            </div>
+            <div class="chart-actions">
+              <button id="snapLastBtn" class="btn btn-sm btn-secondary" type="button">Klip sidste 5 s</button>
+              <button id="exportJsonBtn" class="btn btn-sm btn-ghost" type="button" disabled>JSON</button>
+              <button id="exportCsvBtn" class="btn btn-sm btn-ghost" type="button" disabled>CSV</button>
+              <button id="sendToHostBtn" class="btn btn-sm btn-primary" type="button" disabled>Send til hoved-app</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Analyse-sektion med Kvalitetstjek, Udvidet RFD/Impuls/% af max & CoP -->
+        <div class="bottom-grid">
+          <div class="card">
+            <div class="card-header">
+              <h2>Analyse — Nøgletal, RFD &amp; Impulser (SI)</h2>
+              <span id="lastTrialBadge" class="badge">Ingen måling endnu</span>
+            </div>
+
+            <!-- Kvalitetstjek / fejlmeddelelser på løftet -->
+            <div id="qualityBox" class="quality-box quality-empty">
+              Kvalitetstjek vises her efter hvert forsøg (tjekker mod-dip, rolig baseline, forspænding og retning).
+            </div>
+
+            <div id="metricsGrid" class="metrics-grid">
+              <div class="metric-tile">
+                <span class="metric-label">Peak Force (Netto)</span>
+                <span class="metric-value">—</span>
+              </div>
+              <div class="metric-tile">
+                <span class="metric-label">Peak Force (Brutto / Rel.)</span>
+                <span class="metric-value">—</span>
+              </div>
+              <div class="metric-tile">
+                <span class="metric-label">RFD 0–100 / 200 / 250 ms</span>
+                <span class="metric-value">—</span>
+              </div>
+              <div class="metric-tile">
+                <span class="metric-label">Impuls 0–100 / 200 / 250 ms</span>
+                <span class="metric-value">—</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card cop-card">
+            <div class="card-header">
+              <h2>Trykpunkt &amp; Vektor</h2>
+              <span id="copCoords" class="muted-small">X: 0.0 | Y: 0.0 cm</span>
+            </div>
+            <div class="cop-stage">
+              <canvas id="copCanvas" width="176" height="176"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Gemte forsøg i IndexedDB</h2>
+            <div class="header-actions">
+              <span id="trialCountLabel" class="muted-small">0 forsøg</span>
+              <button id="clearTrialsBtn" class="btn btn-sm btn-ghost" type="button">Ryd historik</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="trials-table">
+              <thead>
+                <tr>
+                  <th>Tid</th>
+                  <th>Atlet</th>
+                  <th>Test</th>
+                  <th>Primær værdi</th>
+                  <th>RFD / Sekundær</th>
+                  <th>Kvalitet</th>
+                  <th>Handling</th>
+                </tr>
+              </thead>
+              <tbody id="trialsBody">
+                <tr class="empty-row">
+                  <td colspan="7">Ingen gemte forsøg endnu.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Indstillinger & Kalibrering Modal -->
+  <div id="settingsModal" class="modal-backdrop" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="settingsModalTitle">Indstillinger &amp; Kalibrering</h2>
+          <span id="calBadge" class="badge">SN 1464 (Standard)</span>
+        </div>
+        <button id="closeSettingsBtn" class="btn-icon" type="button" aria-label="Luk indstillinger">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="cal-meta" id="calMetaText">
+          Standard: D1464_2.acl (AccuPower 30"×40", 6×12 matrix). Al visning sker i N og kg.
+        </div>
+
+        <input type="file" id="aclFileInput" accept=".acl,.txt" style="display:none;" />
+        <div class="button-row">
+          <button id="uploadAclBtn" class="btn btn-sm btn-secondary" type="button">Overskriv med .acl-fil</button>
+          <button id="resetAclBtn" class="btn btn-sm btn-ghost" type="button">Nulstil til SN 1464</button>
+        </div>
+
+        <div class="form-grid">
+          <label class="field">
+            <span>ACL-filens grundenhed</span>
+            <select id="aclUnitSelect">
+              <option value="LBS" selected>Pund (lbs → omregn til N)</option>
+              <option value="N">Newton (N direkte)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Finjustering (faktor)</span>
+            <input type="number" id="calScaleFz" value="1.000" step="0.005" />
+          </label>
+        </div>
+
+        <div class="form-grid">
+          <label class="field">
+            <span>Samplingsfrekvens (Hz)</span>
+            <input type="number" id="sampleRateInput" value="200" step="50" min="50" max="1200" />
+          </label>
+          <label class="field">
+            <span>Fz retning</span>
+            <select id="invertFzSelect">
+              <option value="1" selected>Normal (+ nedad)</option>
+              <option value="-1">Invertér (-1×)</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="filterEnabled" checked />
+          <span>Lavpas-filter (glat kurve til hastighed &amp; effekt)</span>
+        </label>
+
+        <label class="checkbox-row" style="margin-top:7px;">
+          <input type="checkbox" id="autoTareEnabled" checked />
+          <span>Blød auto-tare på tom plade (±15 N og rolig i 3 sek)</span>
+        </label>
+
+        <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;" />
+        <div class="card-header" style="margin-bottom:8px;">
+          <h2 style="font-size:13px;">Datakilde &amp; Testværktøjer</h2>
+          <span class="muted-small">Standard: Kraftplatform</span>
+        </div>
+
+        <div class="form-grid">
+          <label class="field">
+            <span>Datakilde</span>
+            <select id="sourceSelect">
+              <option value="serial" selected>Kraftplatform (Web Serial COM)</option>
+              <option value="sim">Simulator (Test uden plade)</option>
+              <option value="replay">Afspil optagelse (.json)</option>
+            </select>
+          </label>
+          <label class="field" id="baudField">
+            <span>COM Baudrate</span>
+            <select id="baudSelect">
+              <option value="57600" selected>57600 (Standard)</option>
+              <option value="115200">115200</option>
+              <option value="230400">230400</option>
+              <option value="460800">460800</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="button-row" style="margin-bottom:4px;">
+          <button id="pokeBtn" class="btn btn-sm btn-ghost" type="button" title="Send start-byte (Q) til pladen">Send start-byte (Q)</button>
+          <button id="chooseReplayBtn" class="btn btn-sm btn-ghost" type="button">Indlæs .json-optagelse</button>
+        </div>
+
+        <p class="muted-small" style="margin-top:12px;">
+          Genvejstaster uden for tekstfelter: <strong>A</strong> = Nulstil plade, <strong>B</strong> = Vej atlet, <strong>K</strong> = Klar til test / Annullér.
+        </p>
+      </div>
+
+      <div class="modal-footer">
+        <button id="doneSettingsBtn" class="btn btn-primary" type="button">Gem &amp; Luk</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
