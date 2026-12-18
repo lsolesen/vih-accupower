@@ -1,4 +1,4 @@
-const CACHE_NAME = "accupower-lab-v7";
+const CACHE_NAME = "accupower-lab-v9";
 const ASSETS = [
   "./",
   "./index.html",

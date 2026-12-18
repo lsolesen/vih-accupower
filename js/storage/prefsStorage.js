@@ -1,4 +1,11 @@
-const STORAGE_KEY = "accupower_lab_prefs_v7";
+// Stabil localStorage-nøgle så opdateringer ikke nulstiller .acl-kalibrering og indstillinger
+const STORAGE_KEY = "accupower_lab_prefs";
+const LEGACY_KEYS = [
+  "accupower_lab_prefs_v7",
+  "accupower_lab_prefs_v6",
+  "accupower_lab_prefs_v5",
+  "accupower_lab_prefs_v4"
+];
 
 export const DEFAULT_PREFS = {
   sourceMode: "serial",
@@ -18,7 +25,17 @@ export const DEFAULT_PREFS = {
 
 export function loadPrefs() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    let raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) {
+      for (const oldKey of LEGACY_KEYS) {
+        const legacy = localStorage.getItem(oldKey);
+        if (legacy) {
+          raw = legacy;
+          localStorage.setItem(STORAGE_KEY, legacy);
+          break;
+        }
+      }
+    }
     if (!raw) return { ...DEFAULT_PREFS };
     return { ...DEFAULT_PREFS, ...JSON.parse(raw) };
   } catch (_) {

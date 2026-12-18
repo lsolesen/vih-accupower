@@ -6,9 +6,16 @@ import { CopView } from "./ui/copView.js";
 import { renderMetrics, appendTrialRow } from "./ui/metricsPanel.js";
 import { HostBridge } from "./hostBridge.js";
 import { loadPrefs, savePrefs } from "./storage/prefsStorage.js";
-import { saveTrialToDb, listTrialsFromDb, clearTrialsInDb } from "./storage/trialsDb.js";
+import {
+  requestPersistentStorage,
+  saveTrialToDb,
+  listTrialsFromDb,
+  getTrialSamplesFromDb,
+  clearTrialsInDb
+} from "./storage/trialsDb.js";
 
 const prefs = loadPrefs();
+requestPersistentStorage();
 
 const serialDiagBar = document.getElementById("serialDiagBar");
 const diagChunksEl = document.getElementById("diagChunks");
@@ -16,7 +23,11 @@ const diagSamplesEl = document.getElementById("diagSamples");
 const diagHzEl = document.getElementById("diagHz");
 const diagLastRawEl = document.getElementById("diagLastRaw");
 
+let lastDiagPaint = 0;
 const engine = new AccuPowerEngine((diag) => {
+  const now = performance.now();
+  if (now - lastDiagPaint < 120) return;
+  lastDiagPaint = now;
   diagChunksEl.textContent = `${diag.chunkCount} chunks`;
   diagSamplesEl.textContent = `${diag.sampleCount} frames`;
   if (diag.measuredHz > 0) diagHzEl.textContent = `${diag.measuredHz} Hz`;
@@ -44,7 +55,6 @@ const stripMessage = document.getElementById("stripMessage");
 const stripCounter = document.getElementById("stripCounter");
 const stripProgressFill = document.getElementById("stripProgressFill");
 
-// Trappestige-knapper (A -> B -> K)
 const zeroBtn = document.getElementById("zeroBtn");
 const zeroBtnTitle = document.getElementById("zeroBtnTitle");
 const zeroBtnSub = document.getElementById("zeroBtnSub");
@@ -95,11 +105,17 @@ const sendToHostBtn = document.getElementById("sendToHostBtn");
 
 let trials = [];
 let latestTrial = null;
+let latestSample = null;
 let latestRing = [];
 let isLiveCapturing = false;
 let viewMode = "live";
 let pendingReplayJson = null;
 let deferredInstallPrompt = null;
+
+// Performance-flags: kun tegning og DOM-opdatering når der reelt er nyt
+let hasNewLiveFrame = false;
+let needsStaticRedraw = true;
+let lastReadoutPaint = 0;
 
 // Trappestige-tilstand
 let stepZeroDone = false;
@@ -107,7 +123,7 @@ let stepWeighDone = false;
 let isWeighingNow = false;
 let lastZeroAt = 0;
 let lastZeroWasAuto = false;
-const DRIFT_WARN_MS = 10 * 60 * 1000; // 10 minutter
+const DRIFT_WARN_MS = 10 * 60 * 1000;
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
@@ -129,6 +145,10 @@ installPwaBtn.addEventListener("click", async () => {
   installPwaBtn.style.display = "none";
 });
 
+window.addEventListener("resize", () => {
+  needsStaticRedraw = true;
+});
+
 function openSettings() { settingsModal.style.display = "grid"; }
 function closeSettings() { settingsModal.style.display = "none"; }
 document.getElementById("openSettingsBtn").addEventListener("click", openSettings);
@@ -136,20 +156,48 @@ document.getElementById("closeSettingsBtn").addEventListener("click", closeSetti
 document.getElementById("doneSettingsBtn").addEventListener("click", closeSettings);
 settingsModal.addEventListener("click", (e) => { if (e.target === settingsModal) closeSettings(); });
 
+function showStrip(state, badge, message, counter = "", progress = 0) {
+  statusStrip.className = `status-strip strip-${state || "idle"}`;
+  stripBadge.textContent = badge;
+  stripMessage.textContent = message;
+  stripCounter.textContent = counter;
+  stripProgressFill.style.width = `${Math.max(0, Math.min(100, progress))}%`;
+}
+
 function setViewMode(mode) {
   viewMode = mode;
   tabLiveBtn.classList.toggle("active", mode === "live");
   tabAnalysisBtn.classList.toggle("active", mode === "analysis");
+  needsStaticRedraw = true;
+}
+
+async function ensureTrialSamples(trial) {
+  if (!trial) return null;
+  if (Array.isArray(trial.samples) && trial.samples.length > 0) return trial;
+  try {
+    const samples = await getTrialSamplesFromDb(trial.id);
+    trial.samples = samples;
+    return trial;
+  } catch (err) {
+    showStrip("capturing", "DB-FEJL", `Kunne ikke hente kurvedata: ${err.message || err}`);
+    return trial;
+  }
+}
+
+async function selectTrialForAnalysis(trial) {
+  latestTrial = await ensureTrialSamples(trial);
+  renderMetrics(metricsGrid, lastTrialBadge, qualityBox, latestTrial);
+  setViewMode("analysis");
 }
 
 tabLiveBtn.addEventListener("click", () => setViewMode("live"));
-tabAnalysisBtn.addEventListener("click", () => { if (latestTrial) setViewMode("analysis"); });
+tabAnalysisBtn.addEventListener("click", async () => {
+  if (latestTrial) await selectTrialForAnalysis(latestTrial);
+});
 
-// Opdater visuel trappestige (A -> B -> K)
 function updateLadderUi(workflowState = engine.workflowState) {
   const strict = strictLadderToggle.checked;
 
-  // Trin A: Nulstil (inkl. 10-minutters drift-tjek)
   const driftWarn = stepZeroDone && lastZeroAt > 0 && (Date.now() - lastZeroAt >= DRIFT_WARN_MS);
   zeroBtn.disabled = !engine.isConnected;
   zeroBtn.classList.remove("step-next", "step-done", "step-warn", "step-locked");
@@ -176,7 +224,6 @@ function updateLadderUi(workflowState = engine.workflowState) {
     zeroCheck.textContent = "";
   }
 
-  // Trin B: Vej atlet
   const canWeigh = engine.isConnected && (!strict || stepZeroDone);
   weighBtn.disabled = !canWeigh;
   weighBtn.classList.remove("step-next", "step-done", "step-busy", "step-locked");
@@ -202,7 +249,6 @@ function updateLadderUi(workflowState = engine.workflowState) {
     weighCheck.textContent = "";
   }
 
-  // Trin K: Klar til test
   const canArm = engine.isConnected && (!strict || (stepZeroDone && stepWeighDone));
   armTestBtn.disabled = !canArm;
   armTestBtn.classList.remove("btn-arm-idle", "btn-arm-armed", "btn-arm-capturing", "step-next", "step-locked");
@@ -421,16 +467,11 @@ document.querySelectorAll("#testSelector .test-btn").forEach((btn) => {
 athleteNameInput.addEventListener("input", () => {
   engine.setAthleteName(athleteNameInput.value);
   savePrefs({ athleteName: athleteNameInput.value });
-  // Ny atlet -> nulstil både Trin A (Tare) og Trin B (Vejning)
   stepZeroDone = false;
   stepWeighDone = false;
   lastZeroAt = 0;
   lastZeroWasAuto = false;
-  statusStrip.className = "status-strip strip-idle";
-  stripBadge.textContent = "NY ATLET";
-  stripMessage.textContent = "Ny atlet valgt — tryk A (Nulstil tom plade) og B (Vej atlet stille).";
-  stripCounter.textContent = "";
-  stripProgressFill.style.width = "0%";
+  showStrip("idle", "NY ATLET", "Ny atlet valgt — tryk A (Nulstil tom plade) og B (Vej atlet stille).");
   updateLadderUi();
 });
 
@@ -438,6 +479,7 @@ bodyWeightKgInput.addEventListener("change", () => {
   const kg = Number(bodyWeightKgInput.value) || 80;
   engine.setBodyWeightKg(kg);
   savePrefs({ bodyWeightKg: kg });
+  needsStaticRedraw = true;
 });
 
 function triggerZero() {
@@ -469,7 +511,6 @@ weighBtn.addEventListener("click", triggerWeigh);
 armTestBtn.addEventListener("click", triggerArm);
 document.getElementById("snapLastBtn").addEventListener("click", () => engine.captureLastSeconds(5));
 
-// Genvejstaster: A (nulstil), B (vej), K (klar til test)
 window.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (settingsModal.style.display !== "none") return;
@@ -496,9 +537,18 @@ document.querySelectorAll("[data-sim]").forEach((btn) => {
   });
 });
 
-document.getElementById("showFz").addEventListener("change", (e) => forceChart.setVisibility({ fz: e.target.checked }));
-document.getElementById("showFx").addEventListener("change", (e) => forceChart.setVisibility({ fx: e.target.checked }));
-document.getElementById("showFy").addEventListener("change", (e) => forceChart.setVisibility({ fy: e.target.checked }));
+document.getElementById("showFz").addEventListener("change", (e) => {
+  forceChart.setVisibility({ fz: e.target.checked });
+  needsStaticRedraw = true;
+});
+document.getElementById("showFx").addEventListener("change", (e) => {
+  forceChart.setVisibility({ fx: e.target.checked });
+  needsStaticRedraw = true;
+});
+document.getElementById("showFy").addEventListener("change", (e) => {
+  forceChart.setVisibility({ fy: e.target.checked });
+  needsStaticRedraw = true;
+});
 
 document.getElementById("sampleRateInput").addEventListener("change", (e) => {
   const val = Number(e.target.value) || 200;
@@ -509,45 +559,65 @@ document.getElementById("filterEnabled").addEventListener("change", (e) => {
   engine.setFilterEnabled(e.target.checked);
   savePrefs({ filterEnabled: e.target.checked });
 });
-
 document.getElementById("autoTareEnabled").addEventListener("change", (e) => {
   engine.setAutoTareEnabled(e.target.checked);
   savePrefs({ autoTareEnabled: e.target.checked });
 });
 
+// Sikkerhed: Kræv bekræftelse før sletning af hele IndexedDB-historikken
 clearTrialsBtn.addEventListener("click", async () => {
-  await clearTrialsInDb();
-  trials = [];
-  latestTrial = null;
-  trialsBody.innerHTML = `<tr class="empty-row"><td colspan="7">Ingen gemte forsøg endnu.</td></tr>`;
-  trialCountLabel.textContent = "0 forsøg";
-  tabAnalysisBtn.disabled = true;
-  exportJsonBtn.disabled = true;
-  exportCsvBtn.disabled = true;
-  sendToHostBtn.disabled = true;
-  setViewMode("live");
+  if (!trials.length) return;
+  const ok = window.confirm(
+    `Er du sikker på, at du vil slette alle ${trials.length} gemte forsøg permanent fra databasen?`
+  );
+  if (!ok) return;
+  try {
+    await clearTrialsInDb();
+    trials = [];
+    latestTrial = null;
+    trialsBody.innerHTML = `<tr class="empty-row"><td colspan="7">Ingen gemte forsøg endnu.</td></tr>`;
+    trialCountLabel.textContent = "0 forsøg";
+    tabAnalysisBtn.disabled = true;
+    exportJsonBtn.disabled = true;
+    exportCsvBtn.disabled = true;
+    sendToHostBtn.disabled = true;
+    setViewMode("live");
+    showStrip("idle", "RYDDET", "Alle gemte forsøg blev slettet fra IndexedDB.");
+  } catch (err) {
+    showStrip("capturing", "DB-FEJL", `Kunne ikke rydde historik: ${err.message || err}`);
+  }
 });
 
-exportJsonBtn.addEventListener("click", () => {
+exportJsonBtn.addEventListener("click", async () => {
   if (!latestTrial) return;
-  downloadFile(JSON.stringify(latestTrial, null, 2), `${latestTrial.testType}_${Date.now()}.json`, "application/json");
+  const full = await ensureTrialSamples(latestTrial);
+  downloadFile(JSON.stringify(full, null, 2), `${full.testType}_${Date.now()}.json`, "application/json");
 });
 
-exportCsvBtn.addEventListener("click", () => {
+exportCsvBtn.addEventListener("click", async () => {
   if (!latestTrial) return;
+  const full = await ensureTrialSamples(latestTrial);
   const rows = ["t_ms,fx_n,fy_n,fz_n,load_kg,cop_x_cm,cop_y_cm"];
-  for (const s of latestTrial.samples) {
+  for (const s of full.samples || []) {
     rows.push(`${s.t.toFixed(2)},${(s.fx || 0).toFixed(3)},${(s.fy || 0).toFixed(3)},${s.fz.toFixed(3)},${(s.fz / 9.81).toFixed(3)},${s.copX.toFixed(3)},${s.copY.toFixed(3)}`);
   }
-  downloadFile(rows.join("\n"), `${latestTrial.testType}_${Date.now()}.csv`, "text/csv;charset=utf-8");
+  downloadFile(rows.join("\n"), `${full.testType}_${Date.now()}.csv`, "text/csv;charset=utf-8");
 });
 
-sendToHostBtn.addEventListener("click", () => {
+sendToHostBtn.addEventListener("click", async () => {
   if (!latestTrial) return;
-  hostBridge.sendTrialResult(latestTrial);
-  stripBadge.textContent = "SENDT";
-  stripMessage.textContent = "Resultat afleveret direkte til hovedprogrammet.";
+  const full = await ensureTrialSamples(latestTrial);
+  const res = hostBridge.sendTrialResult(full);
+  if (res.delivered) {
+    showStrip("done", "SENDT", "Resultat afleveret direkte til hovedprogrammet.", full.primaryMetricFormatted, 100);
+  } else {
+    showStrip("armed", "INGEN VÆRT", "Intet overordnet vindue fundet — åbn fra hoved-appen (eller brug JSON/CSV).", "", 0);
+  }
 });
+
+hostBridge.onHostAck = () => {
+  showStrip("done", "BEKRÆFTET", "Hovedprogrammet har bekræftet modtagelse af forsøget.", "", 100);
+};
 
 hostBridge.onHostCommand = (cfg) => {
   if (cfg.testType && TEST_SPECS[cfg.testType]) selectTestInUi(cfg.testType);
@@ -564,15 +634,21 @@ hostBridge.onHostCommand = (cfg) => {
   if (cfg.autoArm) engine.armTest();
 };
 
+// Letvægts sample-handler: nul DOM-skrivning her (throttles i animateUi for 1200 Hz-ydeevne)
 engine.on("sample", ({ sample, ringBuffer, isCapturing }) => {
+  latestSample = sample;
   latestRing = ringBuffer;
   isLiveCapturing = isCapturing;
-  liveFzEl.textContent = `${Math.round(sample.fz)} N`;
-  liveKgEl.textContent = `${(sample.fz / 9.81).toFixed(1)} kg`;
-  liveFxEl.textContent = `${Math.round(sample.fx)} N`;
-  liveFyEl.textContent = `${Math.round(sample.fy)} N`;
-  copView.setState(sample.copX, sample.copY, sample.fx, sample.fy);
-  copCoordsEl.textContent = `X: ${sample.copX.toFixed(1)} | Y: ${sample.copY.toFixed(1)} cm`;
+  hasNewLiveFrame = true;
+});
+
+engine.on("disconnect", ({ reason }) => {
+  stepZeroDone = false;
+  stepWeighDone = false;
+  isWeighingNow = false;
+  updateConnectButtonUi(false, "USB afbrudt");
+  connStatus.className = "status-pill status-err";
+  showStrip("capturing", "AFBRUDT", reason || "Forbindelsen til kraftplatformen blev afbrudt.");
 });
 
 engine.on("status", ({ state, progress = 0, badge = "KLAR", message = "", counter = "", measuredKg }) => {
@@ -581,26 +657,18 @@ engine.on("status", ({ state, progress = 0, badge = "KLAR", message = "", counte
     lastZeroAt = Date.now();
     lastZeroWasAuto = false;
   }
-  if (state === "weighing") {
-    isWeighingNow = true;
-  } else {
-    isWeighingNow = false;
-  }
+  isWeighingNow = state === "weighing";
   if (typeof measuredKg === "number") {
     stepWeighDone = true;
     bodyWeightKgInput.value = measuredKg.toFixed(1);
     savePrefs({ bodyWeightKg: measuredKg });
+    needsStaticRedraw = true;
   }
 
   const stripCls = state === "zeroed" || state === "weighed" ? "done" : state || "idle";
-  statusStrip.className = `status-strip strip-${stripCls}`;
-  stripBadge.textContent = badge;
-  stripMessage.textContent = message;
-  stripCounter.textContent = counter;
-  stripProgressFill.style.width = `${Math.max(0, Math.min(100, progress))}%`;
+  showStrip(stripCls, badge, message, counter, progress);
   updateLadderUi(state);
 });
-
 
 engine.on("autotare", ({ at, driftN }) => {
   stepZeroDone = true;
@@ -608,16 +676,12 @@ engine.on("autotare", ({ at, driftN }) => {
   lastZeroWasAuto = true;
   updateLadderUi();
   if (engine.workflowState === "idle") {
-    stripBadge.textContent = "AUTO-TARE";
-    stripMessage.textContent = `Blød auto-nulstilling på tom plade (${driftN >= 0 ? "+" : ""}${driftN} N drift korrigeret).`;
+    showStrip("done", "AUTO-TARE", `Blød auto-nulstilling på tom plade (${driftN >= 0 ? "+" : ""}${driftN} N drift korrigeret).`);
   }
 });
 
-// Tjek hvert 15. sekund om der er gået 10 minutter siden sidste nulstilling
 setInterval(() => {
-  if (stepZeroDone && lastZeroAt > 0) {
-    updateLadderUi();
-  }
+  if (stepZeroDone && lastZeroAt > 0) updateLadderUi();
 }, 15000);
 
 engine.on("trial", async (trial) => {
@@ -630,9 +694,7 @@ engine.on("trial", async (trial) => {
 
   renderMetrics(metricsGrid, lastTrialBadge, qualityBox, trial);
   appendTrialRow(trialsBody, trialCountLabel, trial, trials.length, (selected) => {
-    latestTrial = selected;
-    renderMetrics(metricsGrid, lastTrialBadge, qualityBox, selected);
-    setViewMode("analysis");
+    selectTrialForAnalysis(selected);
   });
 
   setViewMode("analysis");
@@ -640,7 +702,14 @@ engine.on("trial", async (trial) => {
   try {
     await saveTrialToDb(trial);
   } catch (err) {
-    console.warn("IndexedDB:", err);
+    console.error("IndexedDB lagrefejl:", err);
+    showStrip(
+      "capturing",
+      "IKKE GEMT",
+      `Advarsel: Kunne ikke gemme i IndexedDB (${err.message || "ukendt fejl"}). Brug JSON/CSV-eksport nu!`,
+      "Eksportér!",
+      100
+    );
   }
 });
 
@@ -657,13 +726,12 @@ async function hydrateStoredTrials() {
     renderMetrics(metricsGrid, lastTrialBadge, qualityBox, latestTrial);
     for (let i = 0; i < saved.length; i++) {
       appendTrialRow(trialsBody, trialCountLabel, saved[i], i + 1, (selected) => {
-        latestTrial = selected;
-        renderMetrics(metricsGrid, lastTrialBadge, qualityBox, selected);
-        setViewMode("analysis");
+        selectTrialForAnalysis(selected);
       });
     }
   } catch (err) {
-    console.warn("IndexedDB:", err);
+    console.warn("Kunne ikke læse IndexedDB:", err);
+    showStrip("armed", "DB-ADVARSEL", "Kunne ikke åbne lokal historik (IndexedDB).");
   }
 }
 
@@ -677,15 +745,40 @@ function downloadFile(content, filename, mime) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function animateUi() {
+function animateUi(now) {
   try {
-    if (viewMode === "analysis" && latestTrial) {
-      forceChart.updateData(latestTrial.samples, latestTrial.bodyWeightN, false, latestTrial.markers || null);
-    } else {
-      forceChart.updateData(latestRing, engine.bodyWeightKg * 9.81, isLiveCapturing, null);
+    // 1. Throttlet opdatering af live-tal (~16 Hz i stedet for 200-1200 Hz DOM-writes)
+    if (hasNewLiveFrame && latestSample && now - lastReadoutPaint >= 60) {
+      lastReadoutPaint = now;
+      liveFzEl.textContent = `${Math.round(latestSample.fz)} N`;
+      liveKgEl.textContent = `${(latestSample.fz / 9.81).toFixed(1)} kg`;
+      liveFxEl.textContent = `${Math.round(latestSample.fx)} N`;
+      liveFyEl.textContent = `${Math.round(latestSample.fy)} N`;
+      copCoordsEl.textContent = `X: ${latestSample.copX.toFixed(1)} | Y: ${latestSample.copY.toFixed(1)} cm`;
     }
-    forceChart.render();
-    copView.render();
+
+    // 2. Tegn kun canvas når der er nye live-data eller analyse-tilstanden har ændret sig
+    if (viewMode === "analysis" && latestTrial) {
+      if (needsStaticRedraw) {
+        forceChart.updateData(latestTrial.samples || [], latestTrial.bodyWeightN, false, latestTrial.markers || null);
+        forceChart.render();
+        needsStaticRedraw = false;
+      }
+      if (hasNewLiveFrame && latestSample) {
+        copView.setState(latestSample.copX, latestSample.copY, latestSample.fx, latestSample.fy);
+        copView.render();
+        hasNewLiveFrame = false;
+      }
+    } else if (hasNewLiveFrame || needsStaticRedraw) {
+      forceChart.updateData(latestRing, engine.bodyWeightKg * 9.81, isLiveCapturing, null);
+      forceChart.render();
+      if (latestSample) {
+        copView.setState(latestSample.copX, latestSample.copY, latestSample.fx, latestSample.fy);
+      }
+      copView.render();
+      hasNewLiveFrame = false;
+      needsStaticRedraw = false;
+    }
   } catch (err) {
     console.error("Tegnefejl:", err);
   }
@@ -700,9 +793,7 @@ if (prefs.sourceMode === "sim") {
 } else if (prefs.sourceMode === "serial") {
   updateConnectButtonUi(false, "Klar til kraftplatform");
   engine.tryAutoConnectSerial(prefs.baudRate).then((res) => {
-    if (res.ok) {
-      updateConnectButtonUi(true, res.label);
-    }
+    if (res.ok) updateConnectButtonUi(true, res.label);
   });
 } else {
   updateConnectButtonUi(false, "Vælg .json i indstillinger");

@@ -48,16 +48,21 @@ export class ForceChart {
       ctx.stroke();
     }
 
-    if (!this.samples || this.samples.length < 2) {
+    const len = this.samples.length;
+    if (!this.samples || len < 2) {
       ctx.fillStyle = "#64748b";
       ctx.font = `${13 * dpr}px sans-serif`;
       ctx.fillText("Venter på kraftdata (N)...", 18 * dpr, 28 * dpr);
       return;
     }
 
+    // Stride-decimering så selv 12.000 punkter ved 1200 Hz tegnes på < 1 ms
+    const maxDrawPoints = Math.max(600, Math.round(w * 1.5));
+    const stride = Math.max(1, Math.floor(len / maxDrawPoints));
+
     let dataMin = Infinity;
     let dataMax = -Infinity;
-    for (let i = 0; i < this.samples.length; i++) {
+    for (let i = 0; i < len; i += stride) {
       const s = this.samples[i];
       if (this.visibility.fz && Number.isFinite(s.fz)) {
         if (s.fz < dataMin) dataMin = s.fz;
@@ -79,7 +84,6 @@ export class ForceChart {
     const minForce = Math.min(-220, dataMin - 80);
     const span = Math.max(100, maxForce - minForce);
     const pad = 18 * dpr;
-    const len = this.samples.length;
     const mapX = (idx) => (idx / Math.max(1, len - 1)) * w;
     const mapY = (val) => h - ((val - minForce) / span) * (h - pad * 2) - pad;
 
@@ -145,11 +149,15 @@ export class ForceChart {
       ctx.strokeStyle = color;
       ctx.lineWidth = width * dpr;
       ctx.beginPath();
-      for (let i = 0; i < len; i++) {
+      for (let i = 0; i < len; i += stride) {
         const x = mapX(i);
         const y = mapY(this.samples[i][key] || 0);
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
+      }
+      // Sørg altid for at tegne allersidste sample
+      if ((len - 1) % stride !== 0) {
+        ctx.lineTo(mapX(len - 1), mapY(this.samples[len - 1][key] || 0));
       }
       ctx.stroke();
     };

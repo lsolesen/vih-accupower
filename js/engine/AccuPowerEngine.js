@@ -20,6 +20,7 @@ export class AccuPowerEngine {
     this.captureRemaining = 0;
     this.captureTotal = 0;
     this.capturedBuffer = [];
+    this.stallTimer = null;
 
     this.ringBuffer = [];
     this.maxRingSamples = 200 * 10;
@@ -36,10 +37,14 @@ export class AccuPowerEngine {
     this.replayIndex = 0;
     this.tickTimer = null;
 
-    this.serialBridge = new SerialBridge((raw) => this.ingestRawSample(raw), (diag) => {
-      if (diag.measuredHz >= 25 && this.mode === "serial") this.effectiveSerialHz = diag.measuredHz;
-      if (typeof onDiag === "function") onDiag(diag);
-    });
+    this.serialBridge = new SerialBridge(
+      (raw) => this.ingestRawSample(raw),
+      (diag) => {
+        if (diag.measuredHz >= 25 && this.mode === "serial") this.effectiveSerialHz = diag.measuredHz;
+        if (typeof onDiag === "function") onDiag(diag);
+      },
+      (reason) => this.handleConnectionLost(reason)
+    );
     this.effectiveSerialHz = 0;
 
     this.autoTareEnabled = true;
@@ -48,7 +53,7 @@ export class AccuPowerEngine {
     this.emptyRefFz = 0;
     this.lastTareAt = 0;
 
-    this.listeners = { sample: [], status: [], trial: [], autotare: [] };
+    this.listeners = { sample: [], status: [], trial: [], autotare: [], disconnect: [] };
   }
 
   getActiveHz() {
@@ -64,6 +69,7 @@ export class AccuPowerEngine {
   setTestType(testType) {
     if (TEST_SPECS[testType]) {
       this.testType = testType;
+      this.clearStallWatchdog();
       this.workflowState = "idle";
     }
   }
@@ -90,6 +96,73 @@ export class AccuPowerEngine {
     this.autoTareEnabled = Boolean(enabled);
     this.emptyQuietCount = 0;
     this.emptyQuietSum = 0;
+  }
+
+  resetStallWatchdog() {
+    clearTimeout(this.stallTimer);
+    if (this.workflowState === "capturing" || this.workflowState === "weighing") {
+      this.stallTimer = setTimeout(() => {
+        this.handleStreamStall();
+      }, 1500);
+    }
+  }
+
+  clearStallWatchdog() {
+    clearTimeout(this.stallTimer);
+    this.stallTimer = null;
+  }
+
+  handleStreamStall() {
+    if (this.workflowState === "capturing") {
+      const hz = this.getActiveHz();
+      const partial = this.capturedBuffer.slice();
+      this.capturedBuffer = [];
+      this.captureRemaining = 0;
+      this.workflowState = "idle";
+      this.clearStallWatchdog();
+
+      if (partial.length >= Math.max(25, Math.round(0.5 * hz))) {
+        const trial = this.finalizeTrial(partial);
+        this.emit("status", {
+          state: "done",
+          progress: 100,
+          badge: "DELVIS GEMT",
+          message: "Datastrøm stoppede midt i optagelse — opsamlede data blev reddet og analyseret.",
+          counter: trial.primaryMetricFormatted
+        });
+      } else {
+        this.emit("status", {
+          state: "idle",
+          progress: 0,
+          badge: "AFBRUDT",
+          message: "Ingen data modtaget i 1,5 sek under optagelse. Tjek USB og strøm til pladen.",
+          counter: ""
+        });
+      }
+    } else if (this.workflowState === "weighing") {
+      this.workflowState = "idle";
+      this.weighBuffer = [];
+      this.clearStallWatchdog();
+      this.emit("status", {
+        state: "idle",
+        progress: 0,
+        badge: "TIMEOUT",
+        message: "Vejning afbrudt (ingen data fra pladen i 1,5 sek).",
+        counter: ""
+      });
+    }
+  }
+
+  handleConnectionLost(reason) {
+    if (this.workflowState === "capturing" || this.workflowState === "weighing") {
+      this.handleStreamStall();
+    }
+    this.stopTimer();
+    this.clearStallWatchdog();
+    this.isConnected = false;
+    this.workflowState = "idle";
+    this.effectiveSerialHz = 0;
+    this.emit("disconnect", { reason });
   }
 
   zeroDevice() {
@@ -119,6 +192,7 @@ export class AccuPowerEngine {
     this.workflowState = "weighing";
     this.weighBuffer = [];
     this.weighTargetSamples = Math.max(20, Math.round(seconds * hz));
+    this.resetStallWatchdog();
     this.emit("status", {
       state: "weighing",
       progress: 0,
@@ -137,6 +211,7 @@ export class AccuPowerEngine {
   }
 
   armTest() {
+    this.clearStallWatchdog();
     this.workflowState = "armed";
     this.capturedBuffer = [];
     this.captureRemaining = 0;
@@ -151,6 +226,7 @@ export class AccuPowerEngine {
   }
 
   cancelWorkflow() {
+    this.clearStallWatchdog();
     this.workflowState = "idle";
     this.weighBuffer = [];
     this.capturedBuffer = [];
@@ -172,13 +248,13 @@ export class AccuPowerEngine {
   }
 
   async disconnectAll() {
+    this.clearStallWatchdog();
     await this.serialBridge.disconnect();
     this.stopTimer();
     this.isConnected = false;
     this.workflowState = "idle";
     this.effectiveSerialHz = 0;
   }
-
 
   async tryAutoConnectSerial(baudRate = 57600) {
     await this.disconnectAll();
@@ -291,8 +367,15 @@ export class AccuPowerEngine {
       copY: raw.copY || 0
     };
 
+    // Batch-trimming i stedet for O(n) shift() på hvert eneste sample (klar til 1200 Hz)
     this.ringBuffer.push(sample);
-    if (this.ringBuffer.length > this.maxRingSamples) this.ringBuffer.shift();
+    if (this.ringBuffer.length > this.maxRingSamples + 250) {
+      this.ringBuffer = this.ringBuffer.slice(-this.maxRingSamples);
+    }
+
+    if (this.workflowState === "capturing" || this.workflowState === "weighing") {
+      this.resetStallWatchdog();
+    }
 
     this.checkSoftAutoTare(sample, hz);
     this.processWorkflow(sample);
@@ -304,7 +387,6 @@ export class AccuPowerEngine {
     });
   }
 
-
   checkSoftAutoTare(sample, hz) {
     if (!this.autoTareEnabled || !this.isConnected || this.workflowState !== "idle") {
       this.emptyQuietCount = 0;
@@ -312,7 +394,6 @@ export class AccuPowerEngine {
       return;
     }
 
-    // Kun når pladen allerede er tom (inden for +-15 N af 0) og helt rolig (+-4 N)
     if (Math.abs(sample.fz) <= 15) {
       if (this.emptyQuietCount === 0) {
         this.emptyRefFz = sample.fz;
@@ -332,7 +413,6 @@ export class AccuPowerEngine {
         const now = Date.now();
         const avgDrift = this.emptyQuietSum / this.emptyQuietCount;
         const msSinceLast = now - (this.lastTareAt || 0);
-        // Fin-nulstil kun hvis der enten er målbar drift (>= 1.5 N) eller gået >= 9 min, og maks hvert 20. sek
         if (msSinceLast >= 20000 && (Math.abs(avgDrift) >= 1.5 || msSinceLast >= 9 * 60 * 1000)) {
           if (this.mode === "serial" || this.replayRawChunks.length > 0) {
             this.serialBridge.requestTare();
@@ -371,6 +451,7 @@ export class AccuPowerEngine {
         });
       }
       if (this.weighBuffer.length >= this.weighTargetSamples) {
+        this.clearStallWatchdog();
         const avgFz = this.weighBuffer.reduce((a, b) => a + b, 0) / this.weighBuffer.length;
         const estKg = Math.max(10, avgFz / 9.81);
         this.setBodyWeightKg(estKg);
@@ -403,6 +484,7 @@ export class AccuPowerEngine {
         this.captureTotal = Math.round(spec.postSec * hz);
         this.captureRemaining = this.captureTotal;
         this.workflowState = "capturing";
+        this.resetStallWatchdog();
         this.emit("status", {
           state: "capturing",
           progress: 0,
@@ -431,6 +513,7 @@ export class AccuPowerEngine {
         });
       }
       if (this.captureRemaining <= 0) {
+        this.clearStallWatchdog();
         const finishedClip = this.capturedBuffer.slice();
         this.capturedBuffer = [];
         this.workflowState = "idle";

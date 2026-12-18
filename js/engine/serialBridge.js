@@ -1,9 +1,10 @@
 import { DEFAULT_CALIBRATION, applyCalibrationMatrix } from "./calibration.js";
 
 export class SerialBridge {
-  constructor(onSample, onDiag = null) {
+  constructor(onSample, onDiag = null, onDisconnect = null) {
     this.onSample = onSample;
     this.onDiag = onDiag;
+    this.onDisconnect = onDisconnect;
     this.port = null;
     this.reader = null;
     this.keepReading = false;
@@ -22,6 +23,17 @@ export class SerialBridge {
     this.rateWindowStart = 0;
     this.rateFrames = 0;
     this.measuredHz = 0;
+    this.pokeTimer1 = null;
+    this.pokeTimer2 = null;
+
+    this.handleHardwareDisconnect = (event) => {
+      if (this.port && event.target === this.port && this.keepReading) {
+        this.handleUnexpectedDisconnect("USB-forbindelsen til kraftplatformen blev afbrudt.");
+      }
+    };
+    if ("serial" in navigator) {
+      navigator.serial.addEventListener("disconnect", this.handleHardwareDisconnect);
+    }
   }
 
   setCalibration(cal) { this.calibration = cal || DEFAULT_CALIBRATION; }
@@ -61,7 +73,6 @@ export class SerialBridge {
     }
   }
 
-
   async autoConnectGranted(baudRate = 57600) {
     if (!("serial" in navigator)) return false;
     const ports = await navigator.serial.getPorts();
@@ -71,6 +82,7 @@ export class SerialBridge {
     this.resetState();
     this.keepReading = true;
     this.readLoop();
+    this.scheduleAutoPoke();
     return true;
   }
 
@@ -83,20 +95,52 @@ export class SerialBridge {
     this.resetState();
     this.keepReading = true;
     this.readLoop();
+    this.scheduleAutoPoke();
+  }
+
+  scheduleAutoPoke() {
+    clearTimeout(this.pokeTimer1);
+    clearTimeout(this.pokeTimer2);
+
+    this.pokeTimer1 = setTimeout(() => {
+      if (this.keepReading && this.frameCount === 0) {
+        this.sendPoke([0x51, 0x0d]);
+      }
+    }, 300);
+
+    this.pokeTimer2 = setTimeout(() => {
+      if (this.keepReading && this.frameCount === 0) {
+        this.sendPoke([0x51, 0x0d]);
+      }
+    }, 1200);
   }
 
   async sendPoke(bytes = [0x51, 0x0d]) {
     if (!this.port || !this.port.writable) return;
-    const writer = this.port.writable.getWriter();
-    await writer.write(new Uint8Array(bytes));
-    writer.releaseLock();
+    try {
+      const writer = this.port.writable.getWriter();
+      await writer.write(new Uint8Array(bytes));
+      writer.releaseLock();
+    } catch (err) {
+      console.warn("Kunne ikke sende start-byte:", err);
+    }
   }
 
   async disconnect() {
+    clearTimeout(this.pokeTimer1);
+    clearTimeout(this.pokeTimer2);
     this.keepReading = false;
     if (this.reader) { try { await this.reader.cancel(); } catch (_) {} }
     if (this.port) { try { await this.port.close(); } catch (_) {} }
     this.port = null;
+  }
+
+  handleUnexpectedDisconnect(reason) {
+    if (!this.keepReading) return;
+    this.disconnect();
+    if (typeof this.onDisconnect === "function") {
+      this.onDisconnect(reason);
+    }
   }
 
   async readLoop() {
@@ -109,10 +153,18 @@ export class SerialBridge {
           if (value && value.length > 0) this.feedBytes(value);
         }
       } catch (err) {
-        if (this.keepReading) console.error("Seriel læsefejl:", err);
+        if (this.keepReading) {
+          console.error("Seriel læsefejl:", err);
+          this.reader?.releaseLock();
+          this.reader = null;
+          this.handleUnexpectedDisconnect("Seriel forbindelse tabt (USB-stik eller adapter afbrudt).");
+          return;
+        }
       } finally {
-        this.reader.releaseLock();
-        this.reader = null;
+        if (this.reader) {
+          try { this.reader.releaseLock(); } catch (_) {}
+          this.reader = null;
+        }
       }
     }
   }
